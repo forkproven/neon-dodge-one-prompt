@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEON DODGE — built from one prompt</title>
+<style>
+  html,body{margin:0;padding:0;background:#07030d;height:100%;overflow:hidden}
+  canvas{display:block;margin:0 auto}
+  #hint{position:fixed;left:0;right:0;bottom:10px;text-align:center;color:#8f7bb8;
+        font:14px/1.4 monospace;letter-spacing:.08em}
+</style>
+</head>
+<body>
+<canvas id="game" width="540" height="960"></canvas>
+<div id="hint">MOVE: mouse / arrows / touch &nbsp;·&nbsp; survive the fall</div>
+<script>
+"use strict";
+// NEON DODGE — a one-button survival game.
+// You are the last comet. Dodge the falling shards. Every second survived
+// makes the sky fall faster. How long can you last?
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const W = cv.width, H = cv.height;
+const DEMO = new URLSearchParams(location.search).has('demo');
+
+let ship, blocks, parts, stars, score, best, alive, t0, last, spawnT, shake;
+function reset() {
+  ship = { x: W / 2, y: H - 130, r: 16, tx: W / 2 };
+  blocks = []; parts = []; stars = [];
+  for (let i = 0; i < 90; i++) stars.push({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 2 + .4, v: 12 + Math.random() * 30 });
+  score = 0; alive = true; t0 = performance.now(); last = t0; spawnT = 0; shake = 0;
+}
+function burst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 260;
+    parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: .5 + Math.random() * .5, t: 0, color, r: 2 + Math.random() * 3 });
+  }
+}
+function step(now) {
+  const dt = Math.min(.033, (now - last) / 1000); last = now;
+  const t = (now - t0) / 1000;
+  ctx.fillStyle = '#07030d'; ctx.fillRect(0, 0, W, H);
+  // starfield
+  for (const s of stars) {
+    s.y += s.v * dt; if (s.y > H) { s.y = -2; s.x = Math.random() * W; }
+    ctx.fillStyle = 'rgba(200,180,255,.55)'; ctx.fillRect(s.x, s.y, s.s, s.s);
+  }
+  if (alive) {
+    score = t * 10;
+    // spawn shards, faster over time
+    spawnT -= dt;
+    const rate = Math.max(.16, .55 - t * .012);
+    if (spawnT <= 0) {
+      spawnT = rate;
+      const w = 26 + Math.random() * 54;
+      blocks.push({ x: Math.random() * (W - w), y: -40, w, h: 20 + Math.random() * 26, v: 230 + t * 9 + Math.random() * 120, hue: 285 + Math.random() * 60, near: false });
+    }
+    // demo autopilot: steer away from the lowest threatening shard
+    if (DEMO) {
+      let danger = null, dy = -1e9;
+      for (const b of blocks) {
+        if (b.y + b.h > dy && b.y < ship.y) { const cx = b.x + b.w / 2; if (Math.abs(cx - ship.x) < 120 && b.y > dy) { danger = b; dy = b.y; } }
+      }
+      if (danger) { const cx = danger.x + danger.w / 2; ship.tx = cx < ship.x ? Math.min(W - 30, ship.x + 190) : Math.max(30, ship.x - 190); }
+      else ship.tx = W / 2 + Math.sin(t * .7) * 130;
+    }
+    ship.x += (ship.tx - ship.x) * Math.min(1, dt * 10);
+    ship.x = Math.max(ship.r, Math.min(W - ship.r, ship.x));
+    // shards
+    for (const b of blocks) {
+      b.y += b.v * dt;
+      const g = ctx.createLinearGradient(b.x, b.y, b.x, b.y + b.h);
+      g.addColorStop(0, `hsl(${b.hue} 100% 68%)`); g.addColorStop(1, `hsl(${b.hue} 90% 42%)`);
+      ctx.fillStyle = g;
+      ctx.shadowColor = `hsl(${b.hue} 100% 60%)`; ctx.shadowBlur = 18;
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.shadowBlur = 0;
+      // near miss: bonus + sparks
+      if (!b.near && b.y + b.h > ship.y - 26 && b.y < ship.y + 10 && Math.abs((b.x + b.w / 2) - ship.x) > ship.r + b.w / 2 && Math.abs((b.x + b.w / 2) - ship.x) < ship.r + b.w / 2 + 26) {
+        b.near = true; score += 25; burst(ship.x, ship.y - 18, '#7df9ff', 10); shake = Math.max(shake, 3);
+      }
+      // collision
+      if (b.y + b.h > ship.y - ship.r + 4 && b.y < ship.y + ship.r && ship.x + ship.r - 4 > b.x && ship.x - ship.r + 4 < b.x + b.w) {
+        alive = false; best = Math.max(best || 0, Math.floor(score)); burst(ship.x, ship.y, '#ff5d8f', 60); burst(ship.x, ship.y, '#ffd166', 40); shake = 14;
+      }
+    }
+    blocks = blocks.filter(b => b.y < H + 60);
+    // the comet (you)
+    const jx = shake ? (Math.random() - .5) * shake : 0, jy = shake ? (Math.random() - .5) * shake : 0;
+    shake *= .88;
+    ctx.save(); ctx.translate(ship.x + jx, ship.y + jy);
+    const flame = 16 + Math.sin(now / 40) * 6;
+    const fg = ctx.createLinearGradient(0, 10, 0, 10 + flame + 26);
+    fg.addColorStop(0, 'rgba(125,249,255,.95)'); fg.addColorStop(1, 'rgba(125,249,255,0)');
+    ctx.fillStyle = fg; ctx.beginPath(); ctx.moveTo(-8, 12); ctx.lineTo(0, 14 + flame + 22); ctx.lineTo(8, 12); ctx.closePath(); ctx.fill();
+    ctx.shadowColor = '#7df9ff'; ctx.shadowBlur = 26;
+    ctx.fillStyle = '#eaffff';
+    ctx.beginPath(); ctx.moveTo(0, -20); ctx.lineTo(15, 12); ctx.lineTo(0, 5); ctx.lineTo(-15, 12); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  // particles
+  for (const p of parts) { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= .98; p.vy *= .98; }
+  parts = parts.filter(p => p.t < p.life);
+  for (const p of parts) { ctx.globalAlpha = 1 - p.t / p.life; ctx.fillStyle = p.color; ctx.fillRect(p.x - p.r / 2, p.y - p.r / 2, p.r, p.r); }
+  ctx.globalAlpha = 1;
+  // HUD
+  ctx.fillStyle = '#e9e4ff'; ctx.font = '700 44px monospace'; ctx.textAlign = 'left';
+  ctx.fillText(String(Math.floor(score)).padStart(4, '0'), 22, 58);
+  ctx.font = '15px monospace'; ctx.fillStyle = '#8f7bb8';
+  ctx.fillText('SCORE', 24, 84);
+  ctx.textAlign = 'right'; ctx.fillStyle = '#e9e4ff'; ctx.font = '700 24px monospace';
+  ctx.fillText(t.toFixed(1) + 's', W - 22, 56);
+  if (!alive) {
+    ctx.fillStyle = 'rgba(5,2,12,.72)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.fillStyle = '#ff5d8f'; ctx.font = '700 54px monospace';
+    ctx.fillText('WRECKED', W / 2, H / 2 - 30);
+    ctx.fillStyle = '#e9e4ff'; ctx.font = '700 30px monospace';
+    ctx.fillText('SCORE ' + Math.floor(score), W / 2, H / 2 + 22);
+    ctx.fillStyle = '#8f7bb8'; ctx.font = '16px monospace';
+    ctx.fillText(DEMO ? 'the agent is already rebuilding it…' : 'click / tap to fly again', W / 2, H / 2 + 58);
+    if (DEMO && now - t0 > 2600 + (window.__diedAt || 0)) { /* handled below */ }
+    if (!window.__diedAt) window.__diedAt = now;
+    if (now - window.__diedAt > 2400) { window.__diedAt = 0; reset(); }
+  }
+  requestAnimationFrame(step);
+}
+addEventListener('pointermove', e => { const r = cv.getBoundingClientRect(); ship.tx = (e.clientX - r.left) * (W / r.width); });
+addEventListener('keydown', e => { if (e.key === 'ArrowLeft') ship.tx -= 42; if (e.key === 'ArrowRight') ship.tx += 42; });
+addEventListener('pointerdown', () => { if (!alive) { window.__diedAt = 0; reset(); } });
+reset();
+requestAnimationFrame(step);
+</script>
+</body>
+</html>
